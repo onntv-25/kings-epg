@@ -2,7 +2,7 @@ name: Update Kings EPG
 
 on:
   schedule:
-    - cron: '17 11 * * 0'
+    - cron: '17 11 * * *'
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No EPG changes to commit."
           else
-            git commit -m "Weekly EPG refresh"
+            git commit -m "Daily EPG refresh"
             git push
           fi

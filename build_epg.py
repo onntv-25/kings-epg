@@ -1,11 +1,5 @@
-#!/usr/bin/env python3
-"""
-Rebuild Kings_One_EPG_MASTER.xml.gz from the user's Open-EPG feed.
 
-The channel mapping below translates Open-EPG channel IDs into the Kings IDs/names
-that were tested successfully in TiviMate. The Open-EPG URL is supplied through
-the OPEN_EPG_URL environment variable so it does not need to be stored publicly.
-"""
+#!/usr/bin/env python3
 
 import os
 import io
@@ -13,6 +7,7 @@ import gzip
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from datetime import datetime, timezone
 
 OPEN_EPG_URL = os.environ["OPEN_EPG_URL"]
 OUTPUT = Path("Kings_One_EPG_MASTER.xml.gz")
@@ -102,6 +97,7 @@ CHANNEL_MAP = {
     'truTV.us': 'trutv.us'
 }
 
+
 def download(url: str) -> bytes:
     req = urllib.request.Request(
         url,
@@ -110,24 +106,40 @@ def download(url: str) -> bytes:
     with urllib.request.urlopen(req, timeout=60) as response:
         return response.read()
 
+
 def decode_epg(data: bytes) -> bytes:
-    # Open-EPG normally returns .xml.gz. This also tolerates plain XML.
     if data[:2] == b"\x1f\x8b":
         return gzip.decompress(data)
     return data
+
+
+def parse_time(value):
+    if not value:
+        return None
+    for fmt in ("%Y%m%d%H%M%S %z", "%Y%m%d%H%M%S"):
+        try:
+            result = datetime.strptime(value.strip(), fmt)
+            if result.tzinfo is None:
+                result = result.replace(tzinfo=timezone.utc)
+            return result.astimezone(timezone.utc)
+        except ValueError:
+            continue
+    return None
+
 
 def main() -> None:
     xml_bytes = decode_epg(download(OPEN_EPG_URL))
     src_root = ET.fromstring(xml_bytes)
 
-    channels = {c.attrib.get("id"): c for c in src_root.findall("channel")}
-    
-    for channel_id in sorted(channels):
-        if any(word in channel_id.lower() for word in
-               ("hbo", "mgm", "epix", "cinemax", "outermax", "abc")):
-            print("SOURCE CHANNEL:", channel_id)
+    channels = {
+        c.attrib.get("id"): c
+        for c in src_root.findall("channel")
+    }
 
     programmes = src_root.findall("programme")
+
+    print(f"Source channels: {len(channels)}")
+    print(f"Source programmes: {len(programmes)}")
 
     out_root = ET.Element("tv", src_root.attrib)
     used_targets = set()
@@ -135,34 +147,96 @@ def main() -> None:
 
     for source_id, target_id in CHANNEL_MAP.items():
         ch = channels.get(source_id)
+
         if ch is None or target_id in used_targets:
             continue
+
         used_targets.add(target_id)
         active_map[source_id] = target_id
 
-        # Copy the channel and replace only its XMLTV ID with the Kings-compatible ID.
-        new_ch = ET.fromstring(ET.tostring(ch, encoding="utf-8"))
+        new_ch = ET.fromstring(
+            ET.tostring(ch, encoding="utf-8")
+        )
         new_ch.attrib["id"] = target_id
         out_root.append(new_ch)
+
+    mapped_count = 0
+    current_count = 0
+    current_channels = set()
+    start_dates = []
+    stop_dates = []
+    now = datetime.now(timezone.utc)
 
     for programme in programmes:
         source_id = programme.attrib.get("channel")
         target_id = active_map.get(source_id)
+
         if not target_id:
             continue
-        new_programme = ET.fromstring(ET.tostring(programme, encoding="utf-8"))
-        new_programme.attrib["channel"] = target_id
-        out_root.append(new_programme)
 
-      ET.indent(out_root, space="")
+        new_programme = ET.fromstring(
+            ET.tostring(programme, encoding="utf-8")
+        )
+        new_programme.attrib["channel"] = target_id
+
+        out_root.append(new_programme)
+        mapped_count += 1
+
+        start = parse_time(programme.attrib.get("start"))
+        stop = parse_time(programme.attrib.get("stop"))
+
+        if start:
+            start_dates.append(start)
+
+        if stop:
+            stop_dates.append(stop)
+
+        if start and stop and start <= now < stop:
+            current_count += 1
+            current_channels.add(target_id)
+
+    print(f"Mapped channels: {len(active_map)}")
+    print(f"Mapped programmes: {mapped_count}")
+    print(f"Currently airing programmes: {current_count}")
+    print(f"Channels with current programming: {len(current_channels)}")
+
+    if start_dates:
+        print(f"Earliest programme: {min(start_dates)}")
+
+    if stop_dates:
+        print(f"Latest programme end: {max(stop_dates)}")
+
+    if not active_map or not mapped_count:
+        raise RuntimeError(
+            "EPG is empty. Existing published file preserved."
+        )
+
+    if not current_count:
+        raise RuntimeError(
+            "No current programming. Existing published file preserved."
+        )
+
+    ET.indent(out_root, space="")
+
     buf = io.BytesIO()
     buf.write(b'<?xml version="1.0" encoding="UTF-8" ?>\n')
-    ET.ElementTree(out_root).write(buf, encoding="UTF-8", xml_declaration=False)
 
-    with gzip.open(OUTPUT, "wb", compresslevel=9) as gz:
+    ET.ElementTree(out_root).write(
+        buf,
+        encoding="UTF-8",
+        xml_declaration=False
+    )
+
+    temp_output = OUTPUT.with_suffix(".tmp")
+
+    with gzip.open(temp_output, "wb", compresslevel=9) as gz:
         gz.write(buf.getvalue())
 
-    print(f"Mapped {len(active_map)} channels and wrote {OUTPUT}")
+    temp_output.replace(OUTPUT)
+
+    print(f"Successfully wrote {OUTPUT}")
+    print(f"Compressed file size: {OUTPUT.stat().st_size} bytes")
+
 
 if __name__ == "__main__":
     main()

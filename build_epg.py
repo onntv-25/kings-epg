@@ -154,8 +154,10 @@ def main() -> None:
         new_programme.attrib["channel"] = target_id
         out_root.append(new_programme)
 
+      ET.indent(out_root, space="")
     buf = io.BytesIO()
-    ET.ElementTree(out_root).write(buf, encoding="utf-8", xml_declaration=True)
+    buf.write(b'<?xml version="1.0" encoding="UTF-8" ?>\n')
+    ET.ElementTree(out_root).write(buf, encoding="UTF-8", xml_declaration=False)
 
     with gzip.open(OUTPUT, "wb", compresslevel=9) as gz:
         gz.write(buf.getvalue())
